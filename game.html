@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Game Kartu Arena - ONLINE MULTIPLAYER</title>
+    <script src="https://unpkg.com/react@17/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@17/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #111827; color: white; overflow: hidden; touch-action: manipulation; }
+        .shake { animation: shake 0.4s cubic-bezier(.36,.07,.19,.97) both; }
+        .jump-attack { animation: jumpAttack 0.4s ease-in-out; z-index: 50; }
+        .anim-draw { animation: drawFly 0.6s ease-out forwards; }
+        @keyframes shake {
+            10%, 90% { transform: translate3d(-2px, 0, 0); }
+            20%, 80% { transform: translate3d(3px, 0, 0); }
+            30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+            40%, 60% { transform: translate3d(4px, 0, 0); }
+        }
+        @keyframes jumpAttack {
+            0% { transform: translateY(0) scale(1); }
+            50% { transform: translateY(-30px) scale(1.1); }
+            100% { transform: translateY(0) scale(1); }
+        }
+        @keyframes drawFly {
+            0% { transform: translate(-150px, -150px) rotate(180deg) scale(0.5); opacity: 0; }
+            100% { transform: translate(0, 0) rotate(0deg) scale(1); opacity: 1; }
+        }
+        
+        .hand-card-wrapper { transform-origin: bottom center; transition: all 0.2s; }
+        .hand-card-wrapper:hover { z-index: 50 !important; }
+        .hand-card { transition: transform 0.2s cubic-bezier(0.25, 0.46, 0.45, 0.94); width: 100%; height: 100%; }
+        .hand-card-wrapper:hover .hand-card { transform: translateY(-20px) scale(1.15); cursor: pointer; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, doc, setDoc, getDocs, updateDoc, onSnapshot, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // ================= CONFIG FIREBASE =================
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : { projectId: "dummy" };
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'arena-hompimpa';
+
+        // ================= AUDIO =================
+        const sfx = {
+            bgm: new Audio('https://actions.google.com/sounds/v1/weather/thunder_storm_approaching.ogg'),
+            draw: new Audio('https://actions.google.com/sounds/v1/foley/whoosh.ogg'),
+            hit: new Audio('https://actions.google.com/sounds/v1/impacts/crash.ogg'),
+            win: new Audio('https://actions.google.com/sounds/v1/alarms/church_bell.ogg')
+        };
+        sfx.bgm.loop = true;
+        sfx.bgm.volume = 0.5;
+
+        // DATA DUMMY MONSTER
+        const MONSTERS = [
+            { name: "Slime", icon: "💧" }, { name: "Goblin", icon: "👺" },
+            { name: "Orc", icon: "👹" }, { name: "Dragon", icon: "🐉" },
+            { name: "Wolf", icon: "🐺" }, { name: "Skeleton", icon: "💀" },
+            { name: "Ghost", icon: "👻" }, { name: "Golem", icon: "🪨" }
+        ];
+
+        const getRandomMonster = () => MONSTERS[Math.floor(Math.random() * MONSTERS.length)];
+
+        const generateDeck = () => {
+            let newDeck = [];
+            for(let i=0; i<20; i++) {
+                const m = getRandomMonster();
+                newDeck.push({ id: `p_${i}_${Math.random()}`, tipe: 'pasukan', name: m.name, icon: m.icon, atk: Math.floor(Math.random() * 6) + 1, hp: Math.floor(Math.random() * 6) + 1, status: 'tutup' });
+            }
+            for(let i=0; i<10; i++) {
+                const jenis = Math.random() > 0.5 ? 'heal' : 'buff';
+                newDeck.push({ id: `s_${i}_${Math.random()}`, tipe: 'support', name: jenis === 'heal' ? 'Potion' : 'Sword', icon: jenis === 'heal' ? '🧪' : '🗡️', jenis: jenis, nilai: Math.floor(Math.random() * 3) + 1 });
+            }
+            return newDeck.sort(() => Math.random() - 0.5);
+        };
+
+        // ================= KARTU UI =================
+        const CardView = ({ card, isTutup, owner }) => {
+            if (isTutup || !card) {
+                const bgStr = owner === 'lawan' ? 'bg-red-900 border-red-500' : 'bg-blue-900 border-blue-500';
+                return (
+                    <div className={`w-full h-full ${bgStr} border-2 rounded-md flex items-center justify-center bg-[repeating-linear-gradient(45deg,transparent,transparent_4px,rgba(0,0,0,0.2)_4px,rgba(0,0,0,0.2)_8px)] shadow-md`}>
+                        <div className="w-8 h-8 rounded-full border-2 border-white/30 flex items-center justify-center">
+                            <span className="text-[10px] font-bold text-white/50 rotate-[-45deg]">TCG</span>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (card.tipe === 'pasukan') {
+                return (
+                    <div className="w-full h-full bg-gray-200 border-2 border-gray-400 rounded-md flex flex-col overflow-hidden shadow-md">
+                        <div className="bg-gray-800 text-white text-[7px] md:text-[9px] font-bold text-center truncate px-1 py-0.5 leading-tight">{card.name}</div>
+                        <div className="flex-1 flex items-center justify-center text-3xl md:text-4xl bg-gradient-to-b from-gray-100 to-gray-300">{card.icon}</div>
+                        <div className="flex justify-between px-1 bg-gray-800 text-white text-[8px] md:text-[10px] font-bold py-0.5 leading-tight items-center">
+                            <span className="text-red-400">⚔️{card.atk}</span>
+                            <span className="text-green-400">❤️{card.hp}</span>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="w-full h-full bg-yellow-100 border-2 border-yellow-500 rounded-md flex flex-col overflow-hidden shadow-md">
+                    <div className="bg-yellow-700 text-white text-[7px] md:text-[9px] font-bold text-center truncate px-1 py-0.5 leading-tight">{card.name}</div>
+                    <div className="flex-1 flex items-center justify-center text-3xl md:text-4xl bg-gradient-to-b from-yellow-50 to-yellow-200">{card.icon}</div>
+                    <div className="bg-yellow-800 text-white text-[8px] md:text-[10px] font-bold text-center py-0.5 leading-tight">+{card.nilai} {card.jenis === 'heal' ? 'HP' : 'ATK'}</div>
+                </div>
+            );
+        };
+
+        // ================= ARENA ONLINE =================
+        const GameArena = ({ user, playerName, roomId, onExit }) => {
+            const [roomData, setRoomData] = React.useState(null);
+            const [localAnim, setLocalAnim] = React.useState({ atkKey: null, hitKey: null });
+            const [bgmStarted, setBgmStarted] = React.useState(false);
+
+            const playSound = (type) => {
+                if (!bgmStarted && type !== 'bgm') {
+                    sfx.bgm.play().catch(e => console.log("BGM blocked"));
+                    setBgmStarted(true);
+                }
+                if (sfx[type]) {
+                    sfx[type].currentTime = 0;
+                    sfx[type].play().catch(e => console.log("SFX error"));
+                }
+            };
+
+            // Berlangganan (Subscribe) ke Firebase Realtime
+            React.useEffect(() => {
+                if (!user || !roomId) return;
+                const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId);
+                const unsub = onSnapshot(roomRef, (docSnap) => {
+                    if (docSnap.exists()) setRoomData(docSnap.data());
+                    else onExit(); // Jika room dihapus
+                }, (err) => console.error(err));
+                return () => unsub();
+            }, [user, roomId]);
+
+            // Deteksi Identitas
+            const isHost = roomData?.p1?.id === user.uid;
+            const myKey = isHost ? 'p1' : 'p2';
+            const enemyKey = isHost ? 'p2' : 'p1';
+            
+            const me = roomData?.[myKey];
+            const enemy = roomData?.[enemyKey];
+
+            // ======= LOGIKA PERTEMPURAN (Hanya Host yg memproses untuk hindari double) =======
+            React.useEffect(() => {
+                if (!roomData || !me || !enemy) return;
+
+                // Jika kedua pemain sudah memilih suit
+                if (roomData.p1.suit && roomData.p2.suit && !localAnim.atkKey) {
+                    let s1 = roomData.p1.suit;
+                    let s2 = roomData.p2.suit;
+
+                    let winner = 'draw';
+                    if ((s1 === '🪨' && s2 === '✂️') || (s1 === '📄' && s2 === '🪨') || (s1 === '✂️' && s2 === '📄')) winner = 'p1';
+                    else if (s1 !== s2) winner = 'p2';
+
+                    // 1. Jalankan Animasi Visual di Client
+                    setLocalAnim({
+                        atkKey: winner === 'p1' ? 'p1' : winner === 'p2' ? 'p2' : null,
+                        hitKey: winner === 'p1' ? 'p2' : winner === 'p2' ? 'p1' : null
+                    });
+                    
+                    setTimeout(() => playSound('hit'), 400); // Sinkronisasi suara benturan
+
+                    // 2. Server/Host menyimpan perhitungan akhir setelah animasi selesai
+                    if (isHost) {
+                        setTimeout(async () => {
+                            let p1Card = { ...roomData.p1.playZone };
+                            let p2Card = { ...roomData.p2.playZone };
+                            let updates = { 'p1.suit': null, 'p2.suit': null };
+
+                            if (winner === 'p1') p2Card.hp -= p1Card.atk;
+                            else if (winner === 'p2') p1Card.hp -= p2Card.atk;
+
+                            // Cek kematian
+                            let adaYangMati = false;
+                            if (p1Card.hp <= 0) {
+                                updates['p1.playZone'] = null;
+                                updates['p1.supportZone'] = null;
+                                updates['p1.lose'] = roomData.p1.lose + 1;
+                                adaYangMati = true;
+                            } else {
+                                updates['p1.playZone'] = p1Card;
+                            }
+
+                            if (p2Card.hp <= 0) {
+                                updates['p2.playZone'] = null;
+                                updates['p2.supportZone'] = null;
+                                updates['p2.lose'] = roomData.p2.lose + 1;
+                                adaYangMati = true;
+                            } else {
+                                updates['p2.playZone'] = p2Card;
+                            }
+
+                            const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId);
+                            await updateDoc(roomRef, updates);
+                            
+                            setLocalAnim({ atkKey: null, hitKey: null }); // Reset animasi
+                            if (adaYangMati) playSound('win'); // Bunyikan lonceng kematian
+                        }, 1500); // Tunggu animasi jump selesai
+                    } else {
+                        // Joiner hanya membersihkan visual lokalnya
+                        setTimeout(() => setLocalAnim({ atkKey: null, hitKey: null }), 1500);
+                    }
+                }
+            }, [roomData?.p1?.suit, roomData?.p2?.suit]);
+
+            if (!roomData || !me) return <div className="text-white text-center mt-20">Loading Arena...</div>;
+
+            if (roomData.status === 'waiting') {
+                return (
+                    <div className="flex flex-col items-center justify-center h-[100dvh] bg-gray-900">
+                        <div className="animate-spin text-5xl mb-6">⏳</div>
+                        <h2 className="text-3xl font-bold text-yellow-400 mb-2">Menunggu Lawan...</h2>
+                        <p className="text-gray-400 mb-8">Berikan kode room ini ke temanmu:</p>
+                        <div className="bg-gray-800 border-2 border-cyan-500 rounded-xl px-8 py-4 text-5xl font-mono text-cyan-400 font-bold tracking-widest shadow-[0_0_20px_rgba(6,182,212,0.5)]">
+                            {roomId}
+                        </div>
+                        <button onClick={async () => { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId)); onExit(); }} className="mt-10 px-6 py-2 bg-red-600 rounded text-white font-bold">Batalkan</button>
+                    </div>
+                );
+            }
+
+            // CEK KEMENANGAN
+            if (me.lose >= 5) {
+                return (
+                    <div className="flex flex-col items-center justify-center h-[100dvh] bg-black">
+                        <div className="text-6xl font-bold text-red-500 mb-4">KAMU KALAH!</div>
+                        <div className="text-xl text-gray-400 mb-8">{enemy.name} menghancurkan 5 kartumu.</div>
+                        <button onClick={onExit} className="px-6 py-3 bg-blue-600 text-white font-bold rounded-lg">Kembali ke Menu</button>
+                    </div>
+                );
+            }
+            if (enemy.lose >= 5) {
+                return (
+                    <div className="flex flex-col items-center justify-center h-[100dvh] bg-black">
+                        <div className="text-6xl font-bold text-yellow-400 mb-4">KAMU MENANG!</div>
+                        <div className="text-xl text-gray-400 mb-8">Kamu berhasil mengalahkan {enemy.name}!</div>
+                        <button onClick={onExit} className="px-6 py-3 bg-blue-600 text-white font-bold rounded-lg">Kembali ke Menu</button>
+                    </div>
+                );
+            }
+
+            // AKSI PEMAIN
+            const isBricked = me.hand.length > 0 && me.hand.every(k => k.tipe === 'support');
+
+            const drawKartu = async () => {
+                if (me.deck.length > 0 && (me.hand.length < 3 || isBricked)) {
+                    playSound('draw');
+                    let newDeck = [...me.deck];
+                    let drawn = newDeck.pop();
+                    let newHand = [...me.hand, drawn];
+                    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId), {
+                        [`${myKey}.deck`]: newDeck,
+                        [`${myKey}.hand`]: newHand
+                    });
+                }
+            };
+
+            const taruhKartu = async (kartu, index) => {
+                if (me.suit || localAnim.atkKey) return; // Terkunci jika sedang battle
+                playSound('draw');
+
+                let newHand = [...me.hand];
+                newHand.splice(index, 1);
+                let updates = { [`${myKey}.hand`]: newHand };
+
+                if (kartu.tipe === 'pasukan') {
+                    if (!me.playZone) updates[`${myKey}.playZone`] = kartu;
+                    else return;
+                } else if (kartu.tipe === 'support') {
+                    if (!me.playZone) return alert("Taruh pasukan dulu!");
+                    if (!me.supportZone) {
+                        updates[`${myKey}.supportZone`] = kartu;
+                        let p = { ...me.playZone };
+                        if (kartu.jenis === 'heal') p.hp += kartu.nilai;
+                        if (kartu.jenis === 'buff') p.atk += kartu.nilai;
+                        updates[`${myKey}.playZone`] = p;
+                    } else return;
+                }
+                await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId), updates);
+            };
+
+            const pilihSuit = async (suit) => {
+                if (me.suit || localAnim.atkKey) return;
+                if (!me.playZone) return alert("Letakkan kartu pasukan di Play Zone terlebih dahulu!");
+                playSound('draw');
+                await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId), { [`${myKey}.suit`]: suit });
+            };
+
+            // Kondisi tampilan kartu
+            const showSuits = roomData.p1.suit && roomData.p2.suit; // Buka suit jika dua-duanya sudah pilih
+            const enemyPlayTutup = !showSuits; // Kartu musuh tertutup sampai suit dibuka
+
+            return (
+                <div className="flex flex-col h-[100dvh] w-full bg-gray-900 justify-between font-sans relative">
+                    
+                    {/* Header Info */}
+                    <div className="absolute top-2 left-2 z-50 flex items-center space-x-2">
+                        <div className="bg-gray-800 text-yellow-400 text-[10px] md:text-xs font-mono px-3 py-1.5 rounded border border-gray-600 shadow-lg">Room: {roomId}</div>
+                        <div className="bg-red-900/80 text-white text-[10px] md:text-xs px-3 py-1.5 rounded border border-red-500 shadow-lg">VS {enemy.name}</div>
+                    </div>
+                    <button onClick={onExit} className="absolute top-2 right-2 z-50 bg-red-700/80 hover:bg-red-500 text-white text-[10px] md:text-xs px-3 py-1.5 rounded border border-red-400 shadow-lg transition">
+                        Keluar
+                    </button>
+
+                    {/* ARENA GRID 3x4 */}
+                    <div className="flex-1 w-full max-w-md mx-auto grid grid-cols-3 gap-2 p-3 place-content-center">
+                        
+                        {/* ================= AREA MUSUH BELAKANG ================= */}
+                        <div className="rotate-180 border-2 border-gray-600 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-400 absolute top-1 uppercase">Lose Zone</div>
+                            <div className="text-xl md:text-2xl mt-2 opacity-50">🪦 {enemy.lose}</div>
+                        </div>
+
+                        <div className="rotate-180 border-2 border-gray-600 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-400 absolute top-1 uppercase text-center leading-tight">Support<br/>Zone</div>
+                            <div className="w-12 h-16 md:w-16 md:h-24 mt-2">
+                                <CardView card={enemy.supportZone} isTutup={enemyPlayTutup && enemy.supportZone} owner="lawan" />
+                            </div>
+                        </div>
+
+                        <div className="rotate-180 border-2 border-gray-600 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-400 absolute top-1 uppercase text-center leading-tight">Deck & Hand</div>
+                            <div className="text-xl md:text-2xl mt-2 opacity-50">📦 {enemy.deck.length}</div>
+                            <div className="text-[8px] text-gray-400 mt-1">{enemy.hand.length} di tangan</div>
+                        </div>
+
+                        {/* ================= AREA MUSUH DEPAN ================= */}
+                        <div className="rotate-180 border-2 border-gray-600 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-400 absolute top-1 uppercase">Win Zone</div>
+                            <div className="text-xl md:text-2xl mt-2 opacity-50">🏆 {me.lose}</div>
+                        </div>
+
+                        <div className={`rotate-180 border-2 border-red-800 bg-red-600 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative ${localAnim.hitKey === enemyKey ? 'shake' : ''} ${localAnim.atkKey === enemyKey ? 'jump-attack' : ''}`}>
+                            <div className="text-[9px] font-bold text-black/50 absolute top-1 uppercase text-center leading-tight">Play<br/>Zone</div>
+                            <div className="w-12 h-16 md:w-16 md:h-24 mt-2">
+                                <CardView card={enemy.playZone} isTutup={enemyPlayTutup} hit={localAnim.hitKey === enemyKey} owner="lawan" />
+                            </div>
+                        </div>
+
+                        <div className="rotate-180 border-2 border-gray-600 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-400 absolute top-1 uppercase text-center leading-tight">Suit<br/>Zone</div>
+                            <div className="text-2xl md:text-3xl mt-2">
+                                {showSuits ? enemy.suit : (enemy.suit ? '✔️' : '?')}
+                            </div>
+                        </div>
+
+                        {/* ================= AREA PEMAIN DEPAN ================= */}
+                        <div className="border-2 border-gray-500 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-300 absolute top-1 uppercase">Win Zone</div>
+                            <div className="text-xl md:text-2xl mt-2 text-green-400">🏆 {enemy.lose}</div>
+                        </div>
+
+                        <div className={`border-2 border-blue-800 bg-blue-600 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative ${localAnim.hitKey === myKey ? 'shake' : ''} ${localAnim.atkKey === myKey ? 'jump-attack' : ''}`}>
+                            <div className="text-[9px] font-bold text-black/50 absolute top-1 uppercase text-center leading-tight">Play<br/>Zone</div>
+                            <div className="w-12 h-16 md:w-16 md:h-24 mt-2">
+                                <CardView card={me.playZone} isTutup={false} hit={localAnim.hitKey === myKey} owner="pemain" />
+                            </div>
+                        </div>
+
+                        <div className="border-2 border-gray-500 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-300 absolute top-1 uppercase text-center leading-tight">Suit<br/>Zone</div>
+                            <div className="text-2xl md:text-3xl mt-2">
+                                {me.suit ? (showSuits ? me.suit : '✔️') : '?'}
+                            </div>
+                        </div>
+
+                        {/* ================= AREA PEMAIN BELAKANG ================= */}
+                        <div className="border-2 border-gray-500 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-300 absolute top-1 uppercase">Lose Zone</div>
+                            <div className="text-xl md:text-2xl mt-2 text-red-400">🪦 {me.lose}</div>
+                        </div>
+
+                        <div className="border-2 border-gray-500 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative">
+                            <div className="text-[9px] font-bold text-gray-300 absolute top-1 uppercase text-center leading-tight">Support<br/>Zone</div>
+                            <div className="w-12 h-16 md:w-16 md:h-24 mt-2">
+                                <CardView card={me.supportZone} isTutup={false} owner="pemain" />
+                            </div>
+                        </div>
+
+                        <div 
+                            onClick={drawKartu}
+                            className={`border-2 border-gray-500 bg-gray-800 rounded flex flex-col items-center justify-center p-1 h-20 md:h-28 relative cursor-pointer hover:bg-gray-700 transition ${(me.hand.length < 3 || isBricked) ? 'animate-pulse ring-2 ring-purple-400 border-purple-500' : ''}`}
+                        >
+                            <div className="text-[9px] font-bold text-gray-300 absolute top-1 uppercase text-center leading-tight">Deck<br/>Zone</div>
+                            <div className="text-xl md:text-2xl mt-2 text-purple-300">📦 {me.deck.length}</div>
+                        </div>
+
+                    </div>
+
+                    {/* ================= DASHBOARD BAWAH ================= */}
+                    <div className="w-full bg-gray-800 border-t border-gray-700 px-2 py-3 pb-6 flex justify-center items-end space-x-4 z-20 relative">
+                        <div className="flex flex-col items-center">
+                            <div className="text-cyan-400 font-bold mb-1 text-[10px] text-center leading-tight">PILIH SUIT</div>
+                            <div className="flex space-x-1 bg-gray-900 p-1 rounded-md border border-gray-600">
+                                {['🪨', '📄', '✂️'].map(s => (
+                                    <button 
+                                        key={s} 
+                                        onClick={() => pilihSuit(s)}
+                                        disabled={me.suit !== null || localAnim.atkKey !== null}
+                                        className={`text-xl p-2 rounded flex items-center justify-center transition ${me.suit === s ? 'bg-cyan-600 ring-1 ring-white' : 'bg-gray-700 hover:bg-cyan-700'} disabled:opacity-50 disabled:cursor-not-allowed`}
+                                    >
+                                        {s}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="flex flex-col items-center relative w-48 h-24">
+                            <div className="text-white font-bold mb-1 absolute -top-5 text-[10px]">
+                                KARTU TANGAN ({me.hand.length}/3)
+                            </div>
+                            {isBricked && (
+                                <div className="text-red-400 font-bold mb-1 absolute -top-8 text-[8px] animate-bounce w-full text-center">
+                                    Support Penuh! Tarik Deck.
+                                </div>
+                            )}
+                            <div className="relative w-full h-full flex justify-center items-end">
+                                {me.hand.map((k, i) => {
+                                    const xOffset = (i - (me.hand.length - 1) / 2) * 35;
+                                    const yOffset = Math.abs(i - (me.hand.length - 1) / 2) * 6;
+                                    const rot = (i - (me.hand.length - 1) / 2) * 12;
+                                    return (
+                                        <div 
+                                            key={k.id} 
+                                            onClick={() => taruhKartu(k, i)}
+                                            className="hand-card-wrapper absolute w-14 h-20 md:w-16 md:h-24"
+                                            style={{ transform: `translate(${xOffset}px, ${yOffset}px) rotate(${rot}deg)`, zIndex: i }}
+                                        >
+                                            <div className="hand-card shadow-xl rounded-md"><CardView card={k} isTutup={false} owner="pemain" /></div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ================= APLIKASI UTAMA (MENU & AUTH) =================
+        const App = () => {
+            const [user, setUser] = React.useState(null);
+            const [view, setView] = React.useState('auth'); // auth, lobby, game
+            const [playerName, setPlayerName] = React.useState('');
+            const [joinCode, setJoinCode] = React.useState('');
+            const [roomId, setRoomId] = React.useState(null);
+            const [authLoading, setAuthLoading] = React.useState(true);
+
+            // 1. Inisialisasi Auth Wajib
+            React.useEffect(() => {
+                const initAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    } catch (e) { console.error("Auth error:", e); }
+                };
+                initAuth();
+                
+                const unsub = onAuthStateChanged(auth, (u) => {
+                    setUser(u);
+                    setAuthLoading(false);
+                });
+                return () => unsub();
+            }, []);
+
+            if (authLoading) return <div className="h-screen bg-gray-900 flex items-center justify-center text-white">Menghubungkan ke Server...</div>;
+
+            // Membuat Room Baru
+            const createRoom = async () => {
+                if (!user) return;
+                const newRoomId = Math.random().toString(36).substring(2, 6).toUpperCase();
+                
+                const initialDeck = generateDeck();
+                const initialHand = initialDeck.splice(0, 3);
+                
+                const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', newRoomId);
+                await setDoc(roomRef, {
+                    id: newRoomId,
+                    status: 'waiting',
+                    p1: { id: user.uid, name: playerName, deck: initialDeck, hand: initialHand, playZone: null, supportZone: null, suit: null, win: 0, lose: 0 },
+                    p2: null
+                });
+                setRoomId(newRoomId);
+                setView('game');
+            };
+
+            // Join Room yang Ada
+            const joinRoom = async () => {
+                if (!user || !joinCode) return;
+                const code = joinCode.toUpperCase().trim();
+                
+                // Cari document room
+                const roomsCol = collection(db, 'artifacts', appId, 'public', 'data', 'rooms');
+                const snap = await getDocs(roomsCol);
+                let foundRoom = null;
+                snap.forEach(d => {
+                    if (d.data().id === code) foundRoom = d.data();
+                });
+
+                if (!foundRoom) return alert("Kode Room tidak ditemukan!");
+                if (foundRoom.p2) return alert("Room ini sudah penuh!");
+
+                const initialDeck = generateDeck();
+                const initialHand = initialDeck.splice(0, 3);
+
+                const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'rooms', foundRoom.id);
+                await updateDoc(roomRef, {
+                    status: 'playing',
+                    p2: { id: user.uid, name: playerName, deck: initialDeck, hand: initialHand, playZone: null, supportZone: null, suit: null, win: 0, lose: 0 }
+                });
+                
+                setRoomId(foundRoom.id);
+                setView('game');
+            };
+
+            if (view === 'auth') {
+                return (
+                    <div className="flex items-center justify-center h-[100dvh] bg-gray-900 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-gray-800 to-gray-900">
+                        <div className="bg-gray-800 p-8 rounded-xl border border-gray-600 shadow-2xl text-center w-80">
+                            <div className="text-5xl mb-4">🌍</div>
+                            <h1 className="text-2xl font-bold text-yellow-400 mb-2 tracking-wider">ARENA ONLINE</h1>
+                            <p className="text-xs text-gray-400 mb-6">Multiplayer Cloud Server</p>
+                            <input 
+                                type="text" 
+                                placeholder="Masukkan Nama Kamu..." 
+                                value={playerName}
+                                onChange={(e) => setPlayerName(e.target.value)}
+                                className="w-full mb-4 px-4 py-3 bg-gray-700 text-white rounded-lg border border-gray-500 focus:outline-none focus:border-cyan-400 text-center" 
+                            />
+                            <button 
+                                onClick={() => { if(playerName.trim()) setView('lobby'); else alert("Isi nama dulu!"); }} 
+                                className="w-full bg-cyan-600 hover:bg-cyan-500 font-bold py-3 rounded-lg text-white shadow-lg"
+                            >
+                                MASUK SERVER
+                            </button>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (view === 'lobby') {
+                return (
+                    <div className="flex flex-col items-center justify-center h-[100dvh] bg-gray-900 px-4">
+                        <div className="text-5xl mb-2">🏰</div>
+                        <h1 className="text-3xl font-bold text-yellow-400 mb-1">LOBBY UTAMA</h1>
+                        <p className="text-gray-300 mb-8">Pemain: <span className="text-cyan-400 font-bold">{playerName}</span></p>
+                        
+                        <div className="bg-gray-800 w-full max-w-sm rounded-xl p-6 border border-gray-600 shadow-2xl mb-6">
+                            <button 
+                                onClick={createRoom} 
+                                className="w-full bg-green-600 hover:bg-green-500 font-bold py-4 rounded-lg text-white mb-6 shadow-lg border border-green-500 flex items-center justify-center space-x-2"
+                            >
+                                <span>➕</span> <span>BUAT ROOM BARU</span>
+                            </button>
+                            
+                            <div className="relative flex py-2 items-center mb-6">
+                                <div className="flex-grow border-t border-gray-600"></div>
+                                <span className="flex-shrink-0 mx-4 text-gray-500 text-sm">ATAU JOIN TEMAN</span>
+                                <div className="flex-grow border-t border-gray-600"></div>
+                            </div>
+                            
+                            <div className="flex space-x-2">
+                                <input 
+                                    type="text" 
+                                    placeholder="Kode Room..." 
+                                    value={joinCode}
+                                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                                    className="w-2/3 px-4 py-3 bg-gray-700 text-white rounded-lg border border-gray-500 focus:outline-none focus:border-blue-400 font-mono tracking-widest text-center" 
+                                />
+                                <button 
+                                    onClick={joinRoom} 
+                                    className="w-1/3 bg-blue-600 hover:bg-blue-500 font-bold py-3 rounded-lg text-white shadow-lg border border-blue-500"
+                                >
+                                    JOIN
+                                </button>
+                            </div>
+                        </div>
+                        
+                        <button onClick={() => { setPlayerName(''); setView('auth'); }} className="text-gray-500 text-sm hover:text-red-400 transition">
+                            [ Ganti Nama ]
+                        </button>
+                    </div>
+                );
+            }
+
+            if (view === 'game') {
+                return <GameArena user={user} playerName={playerName} roomId={roomId} onExit={() => { setRoomId(null); setView('lobby'); }} />;
+            }
+
+            return null;
+        };
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
